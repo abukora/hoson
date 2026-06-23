@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <base target="_top">
+  <title>حصون الإيمان</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <?!= include('styles'); ?>
+</head>
+<body>
+  <div id="loading" class="loading hidden">
+    <div class="spinner"></div>
+    <p id="loadingText">جار التحميل...</p>
+  </div>
+
+  <header class="topbar">
+    <button class="icon-btn menu-btn" onclick="toggleMenu()" aria-label="القائمة"><i data-lucide="menu"></i></button>
+    <button class="brand" onclick="navigateTo('home')">
+      <span class="brand-mark"><i data-lucide="shield-check"></i></span>
+      <span>حصون الإيمان</span>
+    </button>
+    <nav id="navLinks" class="nav-links">
+      <button onclick="navigateTo('home')">الرئيسية</button>
+      <button onclick="navigateTo('plan')">خطة التدريس</button>
+      <button onclick="navigateTo('courses')">الكراسات</button>
+      <button onclick="navigateTo('certificates')">الشهادات</button>
+      <button onclick="navigateTo('contact')">تواصل معنا</button>
+      <button onclick="navigateTo('admin')">لوحة المعلم</button>
+    </nav>
+    <div id="studentPill" class="student-pill hidden"></div>
+  </header>
+
+  <main id="appContainer" class="app"></main>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <button class="icon-btn modal-close" onclick="closeModal()" aria-label="إغلاق"><i data-lucide="x"></i></button>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <?!= include('scripts'); ?>
+</body>
+</html>

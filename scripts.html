@@ -1,0 +1,472 @@
+<script>
+  let courses = [];
+  let currentStudent = null;
+  let doneSet = new Set();
+  let currentSection = 'home';
+  let adminPassword = '';
+  let adminBundle = null;
+  const STORAGE_KEY = 'hosoonaliman_student_id';
+
+  window.addEventListener('load', init);
+
+  function init() {
+    refreshIcons();
+    const studentId = localStorage.getItem(STORAGE_KEY);
+    if (!studentId) {
+      showAuthScreen();
+      return;
+    }
+    setLoading('استعادة جلستك...');
+    runServer('getStudentById', [studentId])
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        currentStudent = res.student;
+        return bootApp();
+      })
+      .catch(function () {
+        localStorage.removeItem(STORAGE_KEY);
+        showAuthScreen();
+      })
+      .finally(hideLoading);
+  }
+
+  function bootApp() {
+    updateStudentPill();
+    setLoading('تحميل الكراسات...');
+    return runServer('getCoursesData')
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        courses = res.courses || [];
+        return runServer('getProgress', [currentStudent.id]);
+      })
+      .then(function (res) {
+        doneSet = new Set(res.keys || []);
+        renderSection();
+      })
+      .catch(showError)
+      .finally(function () {
+        hideLoading();
+        refreshIcons();
+      });
+  }
+
+  function showAuthScreen() {
+    currentStudent = null;
+    document.getElementById('studentPill').classList.add('hidden');
+    document.getElementById('appContainer').innerHTML = `
+      <section class="auth-wrap">
+        <div class="auth-box">
+          <h1>حصون الإيمان</h1>
+          <p class="muted">ادخل إلى رحلتك التعليمية أو أنشئ حسابًا جديدًا.</p>
+          <div class="tabs">
+            <button id="loginTab" class="active" onclick="switchAuthTab('login')">دخول</button>
+            <button id="registerTab" onclick="switchAuthTab('register')">تسجيل</button>
+          </div>
+          <form id="loginForm" class="form-grid" onsubmit="submitLogin(event)">
+            <label>رقم الجوال <input name="phone" inputmode="tel" required></label>
+            <button class="btn" type="submit"><i data-lucide="log-in"></i> دخول</button>
+          </form>
+          <form id="registerForm" class="form-grid hidden" onsubmit="submitRegister(event)">
+            <label>الاسم <input name="name" required></label>
+            <label>العمر <input name="age" inputmode="numeric"></label>
+            <label>رقم الجوال <input name="phone" inputmode="tel" required></label>
+            <label>البريد الإلكتروني <input name="email" type="email"></label>
+            <button class="btn gold" type="submit"><i data-lucide="user-plus"></i> إنشاء حساب</button>
+          </form>
+        </div>
+      </section>`;
+    refreshIcons();
+  }
+
+  function switchAuthTab(tab) {
+    document.getElementById('loginForm').classList.toggle('hidden', tab !== 'login');
+    document.getElementById('registerForm').classList.toggle('hidden', tab !== 'register');
+    document.getElementById('loginTab').classList.toggle('active', tab === 'login');
+    document.getElementById('registerTab').classList.toggle('active', tab === 'register');
+  }
+
+  function submitLogin(event) {
+    event.preventDefault();
+    const phone = event.target.phone.value;
+    setLoading('تسجيل الدخول...');
+    runServer('loginStudent', [phone]).then(handleAuthSuccess).catch(showError).finally(hideLoading);
+  }
+
+  function submitRegister(event) {
+    event.preventDefault();
+    const form = event.target;
+    const data = { name: form.name.value, age: form.age.value, phone: form.phone.value, email: form.email.value };
+    setLoading('إنشاء الحساب...');
+    runServer('registerStudent', [data]).then(handleAuthSuccess).catch(showError).finally(hideLoading);
+  }
+
+  function handleAuthSuccess(res) {
+    if (!res.success) throw new Error(res.message);
+    currentStudent = res.student;
+    localStorage.setItem(STORAGE_KEY, currentStudent.id);
+    return bootApp();
+  }
+
+  function logout() {
+    localStorage.removeItem(STORAGE_KEY);
+    doneSet = new Set();
+    showAuthScreen();
+  }
+
+  function updateStudentPill() {
+    const pill = document.getElementById('studentPill');
+    if (!currentStudent) return;
+    pill.classList.remove('hidden');
+    pill.innerHTML = `<i data-lucide="user-circle"></i><span>${escapeHtml(currentStudent.name)}</span><button class="icon-btn" onclick="logout()" title="خروج"><i data-lucide="log-out"></i></button>`;
+    refreshIcons();
+  }
+
+  function navigateTo(section) {
+    currentSection = section;
+    document.getElementById('navLinks').classList.remove('open');
+    renderSection();
+  }
+
+  function renderSection() {
+    if (!currentStudent && currentSection !== 'admin') return showAuthScreen();
+    const renderers = {
+      home: renderHome,
+      plan: renderPlan,
+      courses: renderCoursesGrid,
+      certificates: renderCertificates,
+      contact: renderContact,
+      admin: renderAdminEntry
+    };
+    (renderers[currentSection] || renderHome)();
+    refreshIcons();
+  }
+
+  function renderHome() {
+    const totalLessons = courses.reduce((sum, c) => sum + c.lessons.length, 0);
+    const completed = doneSet.size;
+    const percent = totalLessons ? Math.round((completed / totalLessons) * 100) : 0;
+    document.getElementById('appContainer').innerHTML = `
+      <section class="hero">
+        <div class="hero-main">
+          <h1>مرحبًا ${escapeHtml(currentStudent.name)}</h1>
+          <p>رحلتك اليوم تبدأ من خطوة صغيرة ثابتة. أكمل درسك التالي وتابع تقدمك في الكراسات.</p>
+          <div class="actions" style="margin-top:18px">
+            <button class="btn gold" onclick="openNextLesson()"><i data-lucide="play-circle"></i> أكمل من حيث توقفت</button>
+            <button class="btn secondary" onclick="navigateTo('courses')"><i data-lucide="library"></i> تصفح الكراسات</button>
+          </div>
+        </div>
+        <div class="stats-grid">
+          <div class="stat"><strong>${courses.length}</strong><span>كراسة</span></div>
+          <div class="stat"><strong>${totalLessons}</strong><span>درس</span></div>
+          <div class="stat"><strong>${completed}</strong><span>مكتمل</span></div>
+          <div class="stat"><strong>${percent}%</strong><span>تقدمك</span></div>
+        </div>
+      </section>
+      ${courseCardsHtml(courses.slice(0, 6))}`;
+  }
+
+  function renderCoursesGrid() {
+    document.getElementById('appContainer').innerHTML = `
+      <div class="section-head"><h2>الكراسات التعليمية</h2><button class="btn secondary" onclick="bootApp()"><i data-lucide="refresh-cw"></i> تحديث</button></div>
+      ${courseCardsHtml(courses)}`;
+  }
+
+  function courseCardsHtml(list) {
+    return `<div class="cards-grid">${list.map(function (course) {
+      const progress = getCourseProgress(course.id);
+      return `
+        <article class="card">
+          <div class="card-head" style="background:${escapeAttr(course.color)}"></div>
+          <div class="card-body">
+            <h3 class="card-title"><i data-lucide="${escapeAttr(course.icon)}"></i>${escapeHtml(course.title)}</h3>
+            <p>${escapeHtml(course.summary || 'مسار تعليمي منظم.')}</p>
+            <div class="progress-bar"><div class="progress-fill" style="width:${progress}%"></div></div>
+            <p class="muted">${progress}% مكتمل · ${course.lessons.length} درس</p>
+            <button class="btn" onclick="renderCourseDetail('${escapeAttr(course.id)}')"><i data-lucide="arrow-left-circle"></i> فتح الكراسة</button>
+          </div>
+        </article>`;
+    }).join('')}</div>`;
+  }
+
+  function renderCourseDetail(courseId) {
+    const course = courses.find(c => String(c.id) === String(courseId));
+    if (!course) return renderCoursesGrid();
+    document.getElementById('appContainer').innerHTML = `
+      <div class="section-head">
+        <div><h2>${escapeHtml(course.title)}</h2><p class="muted">${escapeHtml(course.summary || '')}</p></div>
+        <button class="btn secondary" onclick="navigateTo('courses')"><i data-lucide="arrow-right"></i> رجوع</button>
+      </div>
+      <div class="lessons-list">
+        ${course.lessons.map((lesson, index) => lessonHtml(course, lesson, index)).join('')}
+      </div>`;
+    refreshIcons();
+  }
+
+  function lessonHtml(course, lesson, index) {
+    const done = isLessonDone(course.id, index);
+    return `
+      <article id="lesson-${course.id}-${index}" class="lesson ${done ? 'done' : ''}">
+        <button class="lesson-header" onclick="toggleLesson(this)">
+          <span class="lesson-index">${done ? '✓' : index + 1}</span>
+          <span><strong>${escapeHtml(lesson.title)}</strong><br><small class="muted">${escapeHtml(lesson.objectives || '')}</small></span>
+        </button>
+        <div class="lesson-content">
+          ${lesson.contentHtml || ''}
+          <div class="lesson-actions">
+            <button class="btn" ${done ? 'disabled' : ''} onclick="completeLesson(event, '${escapeAttr(course.id)}', ${index}, '${escapeAttr(course.title)}', '${escapeAttr(lesson.title)}')"><i data-lucide="check-circle"></i> ${done ? 'مكتمل' : 'إتمام الدرس'}</button>
+            ${lesson.youtubeUrl ? `<a class="btn secondary" href="${escapeAttr(lesson.youtubeUrl)}" target="_blank"><i data-lucide="youtube"></i> فيديو</a>` : ''}
+            ${lesson.bookUrl ? `<a class="btn secondary" href="${escapeAttr(lesson.bookUrl)}" target="_blank"><i data-lucide="book-open"></i> كتاب</a>` : ''}
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function completeLesson(event, courseId, lessonIndex, courseTitle, lessonTitle) {
+    event.stopPropagation();
+    const key = progressKey(courseId, lessonIndex);
+    if (doneSet.has(key)) return showCheerMessage('مكتمل مسبقًا', 'واصل تقدمك بثبات.');
+    doneSet.add(key);
+    renderCourseDetail(courseId);
+    showCheerMessage('أحسنت!', 'تم حفظ تقدمك وجاري مزامنته.');
+    runServer('saveProgress', [currentStudent.id, courseId, lessonIndex, courseTitle, lessonTitle, 100])
+      .then(function (res) { if (!res.success) throw new Error(res.message); })
+      .catch(function (err) {
+        doneSet.delete(key);
+        showError(err);
+        renderCourseDetail(courseId);
+      });
+  }
+
+  function renderPlan() {
+    const days = Array.from({ length: 30 }, (_, i) => i + 1);
+    document.getElementById('appContainer').innerHTML = `
+      <div class="section-head"><h2>خطة التدريس</h2><p class="muted">خطة 30 يومًا بمعدل 6 أيام أسبوعيًا.</p></div>
+      <div class="plan-grid">${days.map(d => `<div class="day-cell"><strong>اليوم ${d}</strong><br><span class="muted">درس + مراجعة قصيرة</span></div>`).join('')}</div>`;
+  }
+
+  function renderContact() {
+    document.getElementById('appContainer').innerHTML = `
+      <section class="panel">
+        <h2>تواصل معنا</h2>
+        <p class="muted">استخدم قنوات التواصل المعتمدة لدى إدارة البرنامج.</p>
+        <div class="actions">
+          <a class="btn" href="mailto:"><i data-lucide="mail"></i> البريد الإلكتروني</a>
+          <a class="btn secondary" href="https://wa.me/" target="_blank"><i data-lucide="message-circle"></i> واتساب</a>
+        </div>
+      </section>`;
+  }
+
+  function renderCertificates() {
+    setLoading('تحميل الشهادات...');
+    runServer('getStudentCertificates', [currentStudent.id])
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        const rows = res.certificates || [];
+        document.getElementById('appContainer').innerHTML = `
+          <div class="section-head"><h2>الشهادات</h2><p class="muted">${rows.length} شهادة</p></div>
+          <div class="cards-grid">${rows.map(c => `<article class="card"><div class="card-body"><h3>${escapeHtml(c.Title)}</h3><p class="muted">رقم التحقق: ${escapeHtml(c.CertificateCode)}</p><p>${escapeHtml(c.IssuedAt)}</p></div></article>`).join('') || '<div class="panel">لا توجد شهادات بعد.</div>'}</div>`;
+      })
+      .catch(showError)
+      .finally(function () { hideLoading(); refreshIcons(); });
+  }
+
+  function renderAdminEntry() {
+    if (adminPassword) return loadAdminBundle();
+    document.getElementById('appContainer').innerHTML = `
+      <section class="auth-wrap">
+        <form class="auth-box form-grid" onsubmit="submitAdminLogin(event)">
+          <h2>لوحة المعلم</h2>
+          <label>كلمة المرور <input name="password" type="password" required></label>
+          <button class="btn"><i data-lucide="lock-keyhole"></i> دخول</button>
+          <p class="muted">غيّر كلمة المرور الافتراضية بعد أول دخول.</p>
+        </form>
+      </section>`;
+  }
+
+  function submitAdminLogin(event) {
+    event.preventDefault();
+    const password = event.target.password.value;
+    setLoading('التحقق...');
+    runServer('adminLogin', [password])
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        adminPassword = password;
+        return loadAdminBundle();
+      })
+      .catch(showError)
+      .finally(hideLoading);
+  }
+
+  function loadAdminBundle() {
+    setLoading('تحميل لوحة المعلم...');
+    return runServer('getAdminBundle', [adminPassword])
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        adminBundle = res;
+        renderAdminPanel();
+      })
+      .catch(function (err) {
+        adminPassword = '';
+        showError(err);
+        renderAdminEntry();
+      })
+      .finally(function () { hideLoading(); refreshIcons(); });
+  }
+
+  function renderAdminPanel() {
+    const s = adminBundle.stats;
+    document.getElementById('appContainer').innerHTML = `
+      <div class="section-head">
+        <h2>لوحة المعلم</h2>
+        <div class="actions"><button class="btn secondary" onclick="adminPassword='';renderAdminEntry()"><i data-lucide="log-out"></i> خروج</button></div>
+      </div>
+      <div class="admin-grid">
+        <div class="stat"><strong>${s.studentsCount}</strong><span>طالب</span></div>
+        <div class="stat"><strong>${s.coursesCount}</strong><span>كراسة</span></div>
+        <div class="stat"><strong>${s.lessonsCount}</strong><span>درس</span></div>
+        <div class="stat"><strong>${s.certificatesCount}</strong><span>شهادة</span></div>
+      </div>
+      <section class="panel">${adminFormsHtml()}</section>
+      <section class="panel">${adminCoursesHtml()}</section>
+      <section class="panel">${adminStudentsHtml()}</section>`;
+  }
+
+  function adminFormsHtml() {
+    return `
+      <h3>إضافة محتوى</h3>
+      <div class="admin-grid">
+        <form class="form-grid" onsubmit="submitAddCourse(event)">
+          <label>عنوان الكراسة <input name="title" required></label>
+          <label>الأيقونة <input name="icon" value="book-open"></label>
+          <label>اللون <input name="color" value="#1f7a8c"></label>
+          <label>الملخص <textarea name="summary"></textarea></label>
+          <button class="btn">إضافة كراسة</button>
+        </form>
+        <form class="form-grid" onsubmit="submitAddLesson(event)">
+          <label>الكراسة <select name="courseId">${adminBundle.courses.map(c => `<option value="${escapeAttr(c.id)}">${escapeHtml(c.title)}</option>`).join('')}</select></label>
+          <label>عنوان الدرس <input name="title" required></label>
+          <label>رابط يوتيوب <input name="youtubeUrl"></label>
+          <label>رابط الكتاب <input name="bookUrl"></label>
+          <label>الأهداف <textarea name="objectives"></textarea></label>
+          <label>المحتوى HTML <textarea name="contentHtml"></textarea></label>
+          <button class="btn gold">إضافة درس</button>
+        </form>
+        <form class="form-grid" onsubmit="submitChangePassword(event)">
+          <label>كلمة المرور الحالية <input name="oldPassword" type="password" required></label>
+          <label>كلمة المرور الجديدة <input name="newPassword" type="password" required minlength="8"></label>
+          <button class="btn secondary">تغيير كلمة المرور</button>
+        </form>
+      </div>`;
+  }
+
+  function adminCoursesHtml() {
+    return `
+      <h3>إدارة المحتوى</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>الكراسة</th><th>الدروس</th><th>إجراءات</th></tr></thead>
+        <tbody>${adminBundle.courses.map(c => `<tr><td>${escapeHtml(c.title)}</td><td>${c.lessons.length}</td><td><button class="btn danger" onclick="deleteCourseAdmin('${escapeAttr(c.id)}')">حذف</button></td></tr>`).join('')}</tbody>
+      </table></div>`;
+  }
+
+  function adminStudentsHtml() {
+    return `
+      <h3>الطلاب</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>الاسم</th><th>الجوال</th><th>الدور</th><th>آخر دخول</th></tr></thead>
+        <tbody>${adminBundle.students.map(s => `<tr><td>${escapeHtml(s.name)}</td><td>${escapeHtml(s.phone)}</td><td>${escapeHtml(s.role)}</td><td>${escapeHtml(s.lastLoginAt || '')}</td></tr>`).join('')}</tbody>
+      </table></div>`;
+  }
+
+  function submitAddCourse(event) {
+    event.preventDefault();
+    const f = event.target;
+    const data = { title: f.title.value, icon: f.icon.value, color: f.color.value, summary: f.summary.value };
+    adminCall('addCourse', [adminPassword, data], 'تمت إضافة الكراسة.');
+  }
+
+  function submitAddLesson(event) {
+    event.preventDefault();
+    const f = event.target;
+    const data = { courseId: f.courseId.value, title: f.title.value, youtubeUrl: f.youtubeUrl.value, bookUrl: f.bookUrl.value, objectives: f.objectives.value, contentHtml: f.contentHtml.value };
+    adminCall('addLesson', [adminPassword, data], 'تمت إضافة الدرس.');
+  }
+
+  function submitChangePassword(event) {
+    event.preventDefault();
+    const f = event.target;
+    adminCall('adminChangePassword', [f.oldPassword.value, f.newPassword.value], 'تم تغيير كلمة المرور.');
+  }
+
+  function deleteCourseAdmin(courseId) {
+    if (!confirm('سيتم حذف الكراسة ودروسها. هل أنت متأكد؟')) return;
+    adminCall('deleteCourse', [adminPassword, courseId], 'تم الحذف.');
+  }
+
+  function adminCall(fn, args, message) {
+    setLoading('حفظ التغييرات...');
+    runServer(fn, args)
+      .then(function (res) {
+        if (!res.success) throw new Error(res.message);
+        showCheerMessage('تم', message || res.message);
+        return loadAdminBundle().then(bootApp);
+      })
+      .catch(showError)
+      .finally(hideLoading);
+  }
+
+  function openNextLesson() {
+    for (const course of courses) {
+      for (let i = 0; i < course.lessons.length; i++) {
+        if (!isLessonDone(course.id, i)) return renderCourseDetail(course.id);
+      }
+    }
+    showCheerMessage('إنجاز رائع', 'أكملت كل الدروس المتاحة.');
+  }
+
+  function getCourseProgress(courseId) {
+    const course = courses.find(c => String(c.id) === String(courseId));
+    if (!course || !course.lessons.length) return 0;
+    const completed = course.lessons.filter((_, i) => doneSet.has(progressKey(courseId, i))).length;
+    return Math.round((completed / course.lessons.length) * 100);
+  }
+
+  function progressKey(courseId, lessonIndex) { return String(courseId) + '_' + String(lessonIndex); }
+  function isLessonDone(courseId, lessonIndex) { return doneSet.has(progressKey(courseId, lessonIndex)); }
+  function toggleLesson(header) { header.closest('.lesson').classList.toggle('open'); }
+  function toggleMenu() { document.getElementById('navLinks').classList.toggle('open'); }
+
+  function runServer(functionName, args) {
+    args = args || [];
+    return new Promise(function (resolve, reject) {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(function (err) { reject(new Error(err && err.message ? err.message : 'تعذر الاتصال بالخادم.')); })
+        [functionName].apply(google.script.run, args);
+    });
+  }
+
+  function setLoading(text) {
+    document.getElementById('loadingText').textContent = text || 'جار التحميل...';
+    document.getElementById('loading').classList.remove('hidden');
+  }
+
+  function hideLoading() { document.getElementById('loading').classList.add('hidden'); }
+
+  function showCheerMessage(title, desc) {
+    document.getElementById('modalContent').innerHTML = `<h2>${escapeHtml(title)}</h2><p class="muted">${escapeHtml(desc || '')}</p><button class="btn" onclick="closeModal()">حسنًا</button>`;
+    document.getElementById('modal').classList.remove('hidden');
+    refreshIcons();
+  }
+
+  function closeModal() { document.getElementById('modal').classList.add('hidden'); }
+  function showError(err) { showCheerMessage('تنبيه', err && err.message ? err.message : String(err || 'حدث خطأ.')); }
+  function refreshIcons() { if (window.lucide) window.lucide.createIcons(); }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, function (m) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[m];
+    });
+  }
+
+  function escapeAttr(str) { return escapeHtml(str).replace(/`/g, '&#096;'); }
+</script>
